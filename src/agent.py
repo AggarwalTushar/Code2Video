@@ -4,10 +4,14 @@ import json
 import time
 import random
 import subprocess
+import sys
 from typing import List, Dict, Any, Optional, Tuple, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor, as_completed, ThreadPoolExecutor
+
+# Add parent directory to path so imports work when running from src/
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from gpt_request import *
 from prompts import *
@@ -52,6 +56,16 @@ class RunConfig:
     max_regenerate_tries: int = 10
     max_feedback_gen_code_tries: int = 3
     max_mllm_fix_bugs_tries: int = 3
+
+
+class BedrockAPIWrapper:
+    """Picklable wrapper for Bedrock API calls"""
+    def __init__(self, model_id):
+        self.model_id = model_id
+    
+    def __call__(self, prompt, max_tokens=10000):
+        from gpt_request import request_bedrock_token
+        return request_bedrock_token(prompt, model_id=self.model_id, max_tokens=max_tokens)
 
 
 class TeachingVideoAgent:
@@ -807,7 +821,7 @@ def run_Code2Video(
     print("=" * 50)
 
 
-def get_api_and_output(API_name):
+def get_api_and_output(API_name, bedrock_model_id=None):
     mapping = {
         "gpt-41": (request_gpt41_token, "Chatgpt41"),
         "claude": (request_claude_token, "CLAUDE"),
@@ -816,6 +830,12 @@ def get_api_and_output(API_name):
         "gpt-o4mini": (request_o4mini_token, "Chatgpto4mini"),
         "Gemini": (request_gemini_token, "Gemini"),
     }
+    
+    if API_name == "bedrock":
+        if not bedrock_model_id:
+            raise ValueError("bedrock_model_id must be provided when using 'bedrock' API")
+        return (BedrockAPIWrapper(bedrock_model_id), f"Bedrock_{bedrock_model_id.split(':')[0]}")
+    
     try:
         return mapping[API_name]
     except KeyError:
@@ -828,7 +848,7 @@ def build_and_parse_args():
     parser.add_argument(
         "--API",
         type=str,
-        choices=["gpt-41", "claude", "gpt-5", "gpt-4o", "gpt-o4mini", "Gemini"],
+        choices=["gpt-41", "claude", "gpt-5", "gpt-4o", "gpt-o4mini", "Gemini", "bedrock"],
         default="gpt-41",
     )
     parser.add_argument(
@@ -857,6 +877,18 @@ def build_and_parse_args():
     parser.add_argument("--parallel_group_num", type=int, default=3)
     parser.add_argument("--max_concepts", type=int, help="Limit # concepts for a quick run, -1 for all", default=-1)
     parser.add_argument("--knowledge_point", type=str, help="if knowledge_file not given, can ignore", default=None)
+    parser.add_argument(
+        "--bedrock_model_id",
+        type=str,
+        default=None,
+        help="Bedrock model ID (e.g., 'anthropic.claude-3-sonnet-20240229-v1:0', 'meta.llama2-70b-chat-v1', 'mistral.mistral-7b-instruct-v0:2'). Required when using --API bedrock",
+    )
+    parser.add_argument(
+        "--bedrock_region",
+        type=str,
+        default="us-east-1",
+        help="AWS region for Bedrock API (default: us-east-1)",
+    )
 
     return parser.parse_args()
 
@@ -864,7 +896,11 @@ def build_and_parse_args():
 if __name__ == "__main__":
     args = build_and_parse_args()
 
-    api, folder_name = get_api_and_output(args.API)
+    # Validate Bedrock arguments
+    if args.API == "bedrock" and not args.bedrock_model_id:
+        raise ValueError("--bedrock_model_id must be provided when using --API bedrock")
+
+    api, folder_name = get_api_and_output(args.API, bedrock_model_id=args.bedrock_model_id)
     folder = Path(__file__).resolve().parent / "CASES" / f"{args.folder_prefix}_{folder_name}"
 
     _CFG_PATH = pathlib.Path(__file__).with_name("api_config.json")

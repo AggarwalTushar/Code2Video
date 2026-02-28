@@ -2,11 +2,11 @@
 set -eu
 
 PY=python3
-ENTRY=agent.py
+ENTRY=src/agent.py
 
 # Common defaults
 # choices=["gpt-41", "claude", "gpt-5", "gpt-4o", "gpt-o4mini", "Gemini"]
-API="gpt-41"
+API="bedrock"
 FOLDER_PREFIX="TEST-LIST"
 
 # Hyperparameters
@@ -23,6 +23,7 @@ MAX_CONCEPTS=-1
 # 3) Multi-learning topic mode
 exec "$PY" "$ENTRY" \
   --API "$API" \
+  --bedrock_model_id "anthropic.claude-3-sonnet-20240229-v1:0" \
   --folder_prefix "$FOLDER_PREFIX" \
   --use_feedback \
   --use_assets \

@@ -1,5 +1,8 @@
 import json
 import re
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent.parent))
 from typing import List, Dict, Any
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -95,6 +98,7 @@ class VideoEvaluator:
             )
 
             results.append(result)
+        return results
 
     def _evaluate_video_batch_parallel(
         self, video_list: List[Dict[str, Any]], log_id: str = None, max_workers: int = 3
@@ -329,21 +333,19 @@ class VideoEvaluator:
 
 
 def evaluate_main():
-    json_file = "XXX/json_files/long_video_topics_list.json"
+    json_file = "src/json_files/questions_by_topic_10.json"
     with open(json_file, "r", encoding="utf-8") as f:
         knowledge_points = json.load(f)
-
+    knowledge_points = ["Large Language Models"]
     evaluator = VideoEvaluator(request_gemini_with_video)
 
     # ----------------------------------------------------------------------------------------
     # TODO: target folder
     video_list = eva_video_list(
         knowledge_points=knowledge_points,
-        base_dir="XXX/CASES/Sep_ACL_Gemini",
+        base_dir="src/CASES/TEST-single_Bedrock_global.anthropic.claude-sonnet-4-5-20250929-v1",
     )
-
-    batch_results = evaluator.evaluate_video_batch(video_list, max_workers=3, use_parallel=True)
-
+    batch_results = evaluator.evaluate_video_batch(video_list, max_workers=1, use_parallel=False)
     report = evaluator.generate_evaluation_report(batch_results, output_path=None)
     print(report)
 

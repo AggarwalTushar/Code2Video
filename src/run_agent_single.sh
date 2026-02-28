@@ -8,7 +8,7 @@ ENTRY=agent.py
 # -------------------------------------------------------------
 
 # Common defaults (if not overridden by command line)
-API="gpt-41"
+API="bedrock"
 FOLDER_PREFIX="TEST-single"
 
 # Hyperparameters
@@ -32,8 +32,9 @@ fi
 # 3) execute
 # -------------------------------------------------------------
 
-exec "$PY" "$ENTRY" \
+exec "$PY" "src/$ENTRY" \
   --API "$API" \
+  --bedrock_model_id "global.anthropic.claude-sonnet-4-5-20250929-v1:0" \
   --folder_prefix "$FOLDER_PREFIX" \
   --use_feedback \
   --use_assets \
@@ -46,3 +47,5 @@ exec "$PY" "$ENTRY" \
   --parallel \
   $KNOWLEDGE_POINT_ARGS \
   "$@"
+
+  # --bedrock_model_id "anthropic.claude-opus-4-1-20250805-v1:0" \

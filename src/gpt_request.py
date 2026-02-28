@@ -7,6 +7,10 @@ from openai import OpenAI
 import time
 import json
 import pathlib
+import boto3
+import google.auth
+import google.auth.transport.requests
+from google.auth.transport.requests import Request
 
 
 # Read and cache once
@@ -121,9 +125,48 @@ def request_claude_token(prompt, log_id=None, max_tokens=10000, max_retries=3):
     return None, usage_info
 
 
+def _get_mime_type(file_path: str) -> str:
+    """Determine MIME type based on file extension"""
+    ext = os.path.splitext(file_path)[1].lower()
+    mime_types = {
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png',
+        '.gif': 'image/gif',
+        '.webp': 'image/webp',
+        '.mp4': 'video/mp4',
+        '.mpeg': 'video/mpeg',
+        '.mov': 'video/quicktime',
+        '.avi': 'video/x-msvideo',
+        '.webm': 'video/webm',
+    }
+    return mime_types.get(ext, 'application/octet-stream')
+
+
+def _get_gemini_client():
+    """Get an OpenAI client configured for Vertex AI Gemini API"""
+    project_id = os.getenv("GCP_PROJECT_ID", cfg("gemini", "project_id"))
+    location = os.getenv("GCP_LOCATION", cfg("gemini", "location", "us-central1"))
+    
+    if project_id is None:
+        raise ValueError("GCP_PROJECT_ID is not set in environment variables or config")
+    
+    # Get credentials
+    credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+    credentials.refresh(Request())
+    
+    # Create OpenAI client with Vertex AI endpoint
+    client = OpenAI(
+        base_url=f"https://{location}-aiplatform.googleapis.com/v1/projects/{project_id}/locations/{location}/endpoints/openapi",
+        api_key=credentials.token,
+    )
+    
+    return client
+
+
 def request_gemini_with_video(prompt: str, video_path: str, log_id=None, max_tokens: int = 10000, max_retries: int = 3):
     """
-    Makes a multimodal request to the Gemini-2.5 model using video + text.
+    Makes a multimodal request to the Gemini model using video + text via Vertex AI.
 
     Args:
         prompt (str): The user instruction, e.g., "Please evaluate and suggest improvements for this educational animation."
@@ -135,50 +178,42 @@ def request_gemini_with_video(prompt: str, video_path: str, log_id=None, max_tok
     Returns:
         dict: The Gemini model response
     """
-    base_url = cfg("gemini", "base_url")
-    api_version = cfg("gemini", "api_version")
-    api_key = cfg("gemini", "api_key")
-    model_name = cfg("gemini", "model")
-
-    client = openai.AzureOpenAI(
-        azure_endpoint=base_url,
-        api_version=api_version,
-        api_key=api_key,
-    )
+    model_name = cfg("gemini", "model", "google/gemini-2.0-flash-001")
 
     if log_id is None:
         log_id = generate_log_id()
 
-    extra_headers = {"X-TT-LOGID": log_id}
-
-    # Load and base64-encode video
+    # Load video file
     if not os.path.exists(video_path):
         raise FileNotFoundError(f"Video not found: {video_path}")
 
     with open(video_path, "rb") as f:
         video_bytes = f.read()
 
+    # Encode video to base64
     video_base64 = base64.b64encode(video_bytes).decode("utf-8")
-    data_url = f"data:video/mp4;base64,{video_base64}"
+    video_mime = _get_mime_type(video_path)
+    video_data_url = f"data:{video_mime};base64,{video_base64}"
 
     retry_count = 0
     while retry_count < max_retries:
         try:
-            completion = client.chat.completions.create(
+            client = _get_gemini_client()
+            response = client.chat.completions.create(
                 model=model_name,
                 messages=[
                     {
                         "role": "user",
                         "content": [
                             {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}, "media_type": "video/mp4"},
+                            {"type": "image_url", "image_url": {"url": video_data_url}}
                         ],
                     }
                 ],
                 max_tokens=max_tokens,
-                extra_headers=extra_headers,
             )
-            return completion
+            
+            return response
 
         except Exception as e:
             retry_count += 1
@@ -193,11 +228,12 @@ def request_gemini_video_img(
     prompt: str, video_path: str, image_path: str, log_id=None, max_tokens: int = 10000, max_retries: int = 3
 ):
     """
-    Makes a multimodal request to the Gemini-2.5 model using video & ref img + text.
+    Makes a multimodal request to the Gemini model using video & ref img + text via Vertex AI.
 
     Args:
         prompt (str): The user instruction, e.g., "Please evaluate and suggest improvements for this educational animation."
         video_path (str): Local path to the video file (MP4 preferred, <20MB recommended).
+        image_path (str): Local path to the reference image file.
         log_id (str, optional): Tracking ID
         max_tokens (int): Max response token length
         max_retries (int): Max retry attempts
@@ -205,63 +241,51 @@ def request_gemini_video_img(
     Returns:
         dict: The Gemini model response
     """
-    base_url = cfg("gemini", "base_url")
-    api_version = cfg("gemini", "api_version")
-    api_key = cfg("gemini", "api_key")
-    model_name = cfg("gemini", "model")
-
-    client = openai.AzureOpenAI(
-        azure_endpoint=base_url,
-        api_version=api_version,
-        api_key=api_key,
-    )
+    model_name = cfg("gemini", "model", "google/gemini-2.0-flash-001")
 
     if log_id is None:
         log_id = generate_log_id()
 
-    extra_headers = {"X-TT-LOGID": log_id}
-
-    # Load and base64-encode video
+    # Load video file
     if not os.path.exists(video_path):
         raise FileNotFoundError(f"Video not found: {video_path}")
     with open(video_path, "rb") as f:
         video_bytes = f.read()
-    video_base64 = base64.b64encode(video_bytes).decode("utf-8")
-    video_data_url = f"data:video/mp4;base64,{video_base64}"
 
+    # Load image file
     if not os.path.isfile(image_path):
         raise FileNotFoundError(f"Image file not found: {image_path}")
     with open(image_path, "rb") as image_file:
-        base64_image = base64.b64encode(image_file.read()).decode("utf-8")
-    image_data_url = f"data:image/png;base64,{base64_image}"
+        image_bytes = image_file.read()
+
+    # Encode to base64
+    video_base64 = base64.b64encode(video_bytes).decode("utf-8")
+    image_base64 = base64.b64encode(image_bytes).decode("utf-8")
+    video_mime = _get_mime_type(video_path)
+    image_mime = _get_mime_type(image_path)
+    video_data_url = f"data:{video_mime};base64,{video_base64}"
+    image_data_url = f"data:{image_mime};base64,{image_base64}"
 
     retry_count = 0
     while retry_count < max_retries:
         try:
-            completion = client.chat.completions.create(
+            client = _get_gemini_client()
+            response = client.chat.completions.create(
                 model=model_name,
                 messages=[
                     {
                         "role": "user",
                         "content": [
                             {"type": "text", "text": prompt},
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": video_data_url, "detail": "high"},
-                                "media_type": "video/mp4",
-                            },
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": image_data_url, "detail": "high"},
-                                "media_type": "image/png",
-                            },
+                            {"type": "image_url", "image_url": {"url": video_data_url}},
+                            {"type": "image_url", "image_url": {"url": image_data_url}}
                         ],
                     }
                 ],
                 max_tokens=max_tokens,
-                extra_headers=extra_headers,
             )
-            return completion
+            
+            return response
 
         except Exception as e:
             retry_count += 1
@@ -277,83 +301,70 @@ def request_gemini_video_img_token(
     prompt: str, video_path: str, image_path: str, log_id=None, max_tokens: int = 10000, max_retries: int = 3
 ):
     """
-    Makes a multimodal request to the Gemini-2.5 model using video & ref img + text.
+    Makes a multimodal request to the Gemini model using video & ref img + text via Vertex AI, with token tracking.
 
     Args:
-        prompt (str): The user instruction, e.g., "Please evaluate and suggest improvements for this educational animation."
+        prompt (str): The user instruction
         video_path (str): Local path to the video file (MP4 preferred, <20MB recommended).
+        image_path (str): Local path to the reference image file.
         log_id (str, optional): Tracking ID
         max_tokens (int): Max response token length
         max_retries (int): Max retry attempts
 
     Returns:
-        dict: The Gemini model response
+        tuple: (response, usage_info) where usage_info is a dict with 'prompt_tokens', 'completion_tokens', 'total_tokens'
     """
-    base_url = cfg("gemini", "base_url")
-    api_version = cfg("gemini", "api_version")
-    api_key = cfg("gemini", "api_key")
-    model_name = cfg("gemini", "model")
-
-    client = openai.AzureOpenAI(
-        azure_endpoint=base_url,
-        api_version=api_version,
-        api_key=api_key,
-    )
+    model_name = cfg("gemini", "model", "google/gemini-2.0-flash-001")
 
     if log_id is None:
         log_id = generate_log_id()
 
-    extra_headers = {"X-TT-LOGID": log_id}
-
-    usage_info = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-
-    # Load and base64-encode video
+    # Load video file
     if not os.path.exists(video_path):
         raise FileNotFoundError(f"Video not found: {video_path}")
     with open(video_path, "rb") as f:
         video_bytes = f.read()
-    video_base64 = base64.b64encode(video_bytes).decode("utf-8")
-    video_data_url = f"data:video/mp4;base64,{video_base64}"
 
+    # Load image file
     if not os.path.isfile(image_path):
         raise FileNotFoundError(f"Image file not found: {image_path}")
     with open(image_path, "rb") as image_file:
-        base64_image = base64.b64encode(image_file.read()).decode("utf-8")
-    image_data_url = f"data:image/png;base64,{base64_image}"
+        image_bytes = image_file.read()
+
+    # Encode to base64
+    video_base64 = base64.b64encode(video_bytes).decode("utf-8")
+    image_base64 = base64.b64encode(image_bytes).decode("utf-8")
+    video_mime = _get_mime_type(video_path)
+    image_mime = _get_mime_type(image_path)
+    video_data_url = f"data:{video_mime};base64,{video_base64}"
+    image_data_url = f"data:{image_mime};base64,{image_base64}"
 
     retry_count = 0
     while retry_count < max_retries:
         try:
-            completion = client.chat.completions.create(
+            client = _get_gemini_client()
+            response = client.chat.completions.create(
                 model=model_name,
                 messages=[
                     {
                         "role": "user",
                         "content": [
                             {"type": "text", "text": prompt},
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": video_data_url, "detail": "high"},
-                                "media_type": "video/mp4",
-                            },
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": image_data_url, "detail": "high"},
-                                "media_type": "image/png",
-                            },
+                            {"type": "image_url", "image_url": {"url": video_data_url}},
+                            {"type": "image_url", "image_url": {"url": image_data_url}}
                         ],
                     }
                 ],
                 max_tokens=max_tokens,
-                extra_headers=extra_headers,
             )
-            # return completion
-
-            if completion.usage:
-                usage_info["prompt_tokens"] = completion.usage.prompt_tokens
-                usage_info["completion_tokens"] = completion.usage.completion_tokens
-                usage_info["total_tokens"] = completion.usage.total_tokens
-            return completion, usage_info
+            
+            usage_info = {
+                "prompt_tokens": response.usage.prompt_tokens,
+                "completion_tokens": response.usage.completion_tokens,
+                "total_tokens": response.usage.total_tokens
+            }
+            
+            return response, usage_info
 
         except Exception as e:
             retry_count += 1
@@ -362,15 +373,16 @@ def request_gemini_video_img_token(
             delay = (2**retry_count) * 0.2 + random.random() * 0.2
             print(f"Retry {retry_count}/{max_retries} after error: {e}, waiting {delay:.2f}s...")
             time.sleep(delay)
-    return None, usage_info
+    return None, None
 
 
-def request_gemini(prompt, log_id=None, max_tokens=8000, max_retries=3):
+def request_gemini(prompt, image_path=None, log_id=None, max_tokens=8000, max_retries=3):
     """
-    Makes a request to the gemini-2.5-pro-preview-03-25 model with retry functionality.
+    Makes a request to the Gemini model with retry functionality via Vertex AI.
 
     Args:
         prompt (str): The text prompt to send to the model
+        image_path (str, optional): Local path to an image file to include
         log_id (str, optional): The log ID for tracking requests, defaults to tkb+timestamp
         max_tokens (int, optional): Maximum tokens for response, default 8000
         max_retries (int, optional): Maximum number of retry attempts, default 3
@@ -378,32 +390,41 @@ def request_gemini(prompt, log_id=None, max_tokens=8000, max_retries=3):
     Returns:
         dict: The model's response
     """
-    base_url = cfg("gemini", "base_url")
-    api_version = cfg("gemini", "api_version")
-    api_key = cfg("gemini", "api_key")
-    model_name = cfg("gemini", "model")
-
-    client = openai.AzureOpenAI(
-        azure_endpoint=base_url,
-        api_version=api_version,
-        api_key=api_key,
-    )
+    model_name = cfg("gemini", "model", "google/gemini-2.0-flash-001")
 
     if log_id is None:
         log_id = generate_log_id()
 
-    extra_headers = {"X-TT-LOGID": log_id}
-
     retry_count = 0
     while retry_count < max_retries:
         try:
-            completion = client.chat.completions.create(
+            # Build content list
+            content = [{"type": "text", "text": prompt}]
+            
+            if image_path:
+                if not os.path.isfile(image_path):
+                    raise FileNotFoundError(f"Image file not found: {image_path}")
+                with open(image_path, "rb") as image_file:
+                    image_bytes = image_file.read()
+                image_base64 = base64.b64encode(image_bytes).decode("utf-8")
+                image_mime = _get_mime_type(image_path)
+                image_data_url = f"data:{image_mime};base64,{image_base64}"
+                content.append({
+                    "type": "image_url",
+                    "image_url": {"url": image_data_url}
+                })
+            
+            client = _get_gemini_client()
+            response = client.chat.completions.create(
                 model=model_name,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{
+                    "role": "user",
+                    "content": content
+                }],
                 max_tokens=max_tokens,
-                extra_headers=extra_headers,
             )
-            return completion
+            
+            return response
         except Exception as e:
             retry_count += 1
             if retry_count >= max_retries:
@@ -417,53 +438,63 @@ def request_gemini(prompt, log_id=None, max_tokens=8000, max_retries=3):
             time.sleep(delay)
 
 
-def request_gemini_token(prompt, log_id=None, max_tokens=8000, max_retries=3):
+def request_gemini_token(prompt, image_path=None, log_id=None, max_tokens=8000, max_retries=3):
     """
-    Makes a request to the gemini-2.5-pro-preview-03-25 model with retry functionality.
+    Makes a request to the Gemini model with retry functionality and token tracking via Vertex AI.
 
     Args:
         prompt (str): The text prompt to send to the model
+        image_path (str, optional): Local path to an image file to include
         log_id (str, optional): The log ID for tracking requests, defaults to tkb+timestamp
         max_tokens (int, optional): Maximum tokens for response, default 8000
         max_retries (int, optional): Maximum number of retry attempts, default 3
 
     Returns:
-        dict: The model's response
+        tuple: (response_object, usage_info_dict)
     """
-
-    base_url = cfg("gemini", "base_url")
-    api_version = cfg("gemini", "api_version")
-    api_key = cfg("gemini", "api_key")
-    model_name = cfg("gemini", "model")
-
-    client = openai.AzureOpenAI(
-        azure_endpoint=base_url,
-        api_version=api_version,
-        api_key=api_key,
-    )
+    model_name = cfg("gemini", "model", "google/gemini-2.0-flash-001")
 
     if log_id is None:
         log_id = generate_log_id()
-
-    extra_headers = {"X-TT-LOGID": log_id}
 
     usage_info = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
     retry_count = 0
     while retry_count < max_retries:
         try:
-            completion = client.chat.completions.create(
+            # Build content list
+            content = [{"type": "text", "text": prompt}]
+            
+            if image_path:
+                if not os.path.isfile(image_path):
+                    raise FileNotFoundError(f"Image file not found: {image_path}")
+                with open(image_path, "rb") as image_file:
+                    image_bytes = image_file.read()
+                image_base64 = base64.b64encode(image_bytes).decode("utf-8")
+                image_mime = _get_mime_type(image_path)
+                image_data_url = f"data:{image_mime};base64,{image_base64}"
+                content.append({
+                    "type": "image_url",
+                    "image_url": {"url": image_data_url}
+                })
+            
+            client = _get_gemini_client()
+            response = client.chat.completions.create(
                 model=model_name,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{
+                    "role": "user",
+                    "content": content
+                }],
                 max_tokens=max_tokens,
-                extra_headers=extra_headers,
             )
 
-            if completion.usage:
-                usage_info["prompt_tokens"] = completion.usage.prompt_tokens
-                usage_info["completion_tokens"] = completion.usage.completion_tokens
-                usage_info["total_tokens"] = completion.usage.total_tokens
-            return completion, usage_info
+            # Extract token usage information
+            if hasattr(response, 'usage'):
+                usage_info["prompt_tokens"] = response.usage.prompt_tokens
+                usage_info["completion_tokens"] = response.usage.completion_tokens
+                usage_info["total_tokens"] = response.usage.total_tokens
+            
+            return response, usage_info
 
         except Exception as e:
             retry_count += 1
@@ -755,13 +786,11 @@ def request_gpt5(prompt, log_id=None, max_tokens=1000, max_retries=3):
     """
 
     base_url = cfg("gpt5", "base_url")
-    api_version = cfg("gpt5", "api_version")
     ak = cfg("gpt5", "api_key")
     model_name = cfg("gpt5", "model")
 
-    client = openai.AzureOpenAI(
-        azure_endpoint=base_url,
-        api_version=api_version,
+    client = openai.OpenAI(
+        base_url=base_url,
         api_key=ak,
     )
 
@@ -811,9 +840,8 @@ def request_gpt5_token(prompt, log_id=None, max_tokens=1000, max_retries=3):
     ak = cfg("gpt5", "api_key")
     model_name = cfg("gpt5", "model")
 
-    client = openai.AzureOpenAI(
-        azure_endpoint=base_url,
-        api_version=api_version,
+    client = openai.OpenAI(
+        base_url=base_url,
         api_key=ak,
     )
 
@@ -830,10 +858,9 @@ def request_gpt5_token(prompt, log_id=None, max_tokens=1000, max_retries=3):
             completion = client.chat.completions.create(
                 model=model_name,
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=max_tokens,
+                max_completion_tokens=max_tokens,
                 extra_headers=extra_headers,
             )
-
             if completion.usage:
                 usage_info["prompt_tokens"] = completion.usage.prompt_tokens
                 usage_info["completion_tokens"] = completion.usage.completion_tokens
@@ -1033,6 +1060,142 @@ def request_gpt41_img(prompt, image_path=None, log_id=None, max_tokens=1000, max
                 f"Request failed with error: {str(e)}. Retrying in {delay:.2f} seconds... (Attempt {retry_count}/{max_retries})"
             )
             time.sleep(delay)
+
+
+def request_bedrock_token(prompt, model_id=None, region="us-east-1", max_tokens=1000, max_retries=3):
+    """
+    Makes a request to an Amazon Bedrock model with retry functionality.
+
+    Args:
+        prompt (str): The text prompt to send to the model
+        model_id (str, optional): The Bedrock model ID (e.g., 'anthropic.claude-3-sonnet-20240229-v1:0')
+                                 If not provided, reads from config file
+        region (str, optional): AWS region, default 'us-east-1'
+        max_tokens (int, optional): Maximum tokens for response, default 1000
+        max_retries (int, optional): Maximum number of retry attempts, default 3
+
+    Returns:
+        tuple: (response_object, usage_info_dict)
+               response_object has .choices[0].message.content attribute
+               usage_info_dict contains prompt_tokens, completion_tokens, total_tokens
+    """
+    if model_id is None:
+        model_id = cfg("bedrock", "model_id", "anthropic.claude-3-sonnet-20240229-v1:0")
+    
+    access_key = cfg("bedrock", "access_key", "")
+    secret_key = cfg("bedrock", "secret_key", "")
+    
+    # Create Bedrock client
+    # Boto3 automatically uses AWS_BEARER_TOKEN_BEDROCK, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY environment variables
+    if access_key and secret_key:
+        client = boto3.client(
+            "bedrock-runtime",
+            region_name=region,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+        )
+    else:
+        # Use default AWS credentials (env vars, IAM role, etc.)
+        client = boto3.client("bedrock-runtime", region_name=region)
+
+    usage_info = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    # Determine model provider and format the request accordingly
+    provider = model_id.split(".")[0] if "." in model_id else "anthropic"
+    if provider == "global":
+        provider = model_id.split(".")[1] if len(model_id.split(".")) > 1 else "anthropic"
+
+    retry_count = 0
+    while retry_count < max_retries:
+        try:
+            if provider == "anthropic":
+                # Claude models
+                body = json.dumps({
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [{"type": "text", "text": prompt}]
+                        }
+                    ],
+                    "max_tokens": max_tokens,
+                    "temperature": 0.7,
+                    "anthropic_version": "bedrock-2023-05-31"
+                })
+            elif provider == "meta":
+                # Llama models
+                body = json.dumps({
+                    "prompt": prompt,
+                    "max_gen_len": max_tokens,
+                    "temperature": 0.7,
+                    "top_p": 0.9
+                })
+            elif provider == "mistral":
+                # Mistral models
+                body = json.dumps({
+                    "prompt": prompt,
+                    "max_tokens": max_tokens,
+                    "temperature": 0.7
+                })
+            else:
+                # Generic format (works for many models)
+                body = json.dumps({
+                    "prompt": prompt,
+                    "max_tokens": max_tokens
+                })
+
+            response = client.invoke_model(
+                modelId=model_id,
+                contentType="application/json",
+                accept="application/json",
+                body=body
+            )
+
+            response_body = json.loads(response.get("body").read().decode("utf-8"))
+
+            # Parse response based on provider
+            if provider == "anthropic":
+                content = response_body.get("content", [{}])[0].get("text", "")
+                if "usage" in response_body:
+                    usage_info["prompt_tokens"] = response_body["usage"].get("input_tokens", 0)
+                    usage_info["completion_tokens"] = response_body["usage"].get("output_tokens", 0)
+                    usage_info["total_tokens"] = usage_info["prompt_tokens"] + usage_info["completion_tokens"]
+            elif provider == "meta":
+                content = response_body.get("generation", "")
+                # Llama doesn't always return token counts
+            elif provider == "mistral":
+                content = response_body.get("outputs", [{}])[0].get("text", "")
+            else:
+                # Generic fallback
+                content = str(response_body)
+
+            # Create a response object that mimics the OpenAI response format
+            class BedrockResponse:
+                class Message:
+                    def __init__(self, text):
+                        self.content = text
+                
+                class Choice:
+                    def __init__(self, text):
+                        self.message = BedrockResponse.Message(text)
+                
+                def __init__(self, text):
+                    self.choices = [self.Choice(text)]
+
+            return BedrockResponse(content), usage_info
+
+        except Exception as e:
+            retry_count += 1
+            if retry_count >= max_retries:
+                print(f"Failed after {max_retries} attempts. Last error: {str(e)}")
+                return None, usage_info
+
+            delay = (2**retry_count) * 0.1 + (random.random() * 0.1)
+            print(
+                f"Request failed with error: {str(e)}. Retrying in {delay:.2f} seconds... (Attempt {retry_count}/{max_retries})"
+            )
+            time.sleep(delay)
+
+    return None, usage_info
 
 
 if __name__ == "__main__":

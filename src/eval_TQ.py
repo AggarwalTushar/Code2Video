@@ -1,6 +1,9 @@
 import json
 import re
 import time
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent.parent))
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
@@ -295,12 +298,12 @@ def run_one_concept(concept: str, questions: List[Question], video_path: str, pe
 
 def main():
     parser = argparse.ArgumentParser(description="Run SKU evaluation over a question JSON and generated videos (parallel).")
-    parser.add_argument("--concept_workers", type=int, default=2, help="Parallel workers across concepts.")
-    parser.add_argument("--per_question_workers", type=int, default=5, help="Parallel workers per concept per stage.")
+    parser.add_argument("--concept_workers", type=int, default=1, help="Parallel workers across concepts.")
+    parser.add_argument("--per_question_workers", type=int, default=1, help="Parallel workers per concept per stage.")
     parser.add_argument(
         "--questions_json",
         type=str,
-        default="/mlx_devbox/users/chenanno/playground/Code4Video/pipeline/json_files/questions_by_topic_10.json",
+        default="src/json_files/questions_by_topic_10.json",
         help="Path to the questions JSON file.",
     )
     parser.add_argument(
@@ -314,18 +317,19 @@ def main():
     parser.add_argument(
         "--base_dir",
         type=str,
-        default="/mlx_devbox/users/chenanno/playground/Code4Video/pipeline/CASES/Sep_Gemini",
+        default="src/CASES/TEST-single_Bedrock_global.anthropic.claude-sonnet-4-5-20250929-v1",
         help="Base directory where per-knowledge-point video folders are located",
     )
     # TODO: Test the number of knowledge points. If None, test all of them
-    parser.add_argument("--max_concepts", default=None)
+    parser.add_argument("--max_concepts", default=1)
     args = parser.parse_args()
+    print(args.concepts)
     # 1) Load the question set
     concept_questions = load_questions_from_json(args.questions_json)
     all_concepts = list(concept_questions.keys())
     chosen_concepts = [c for c in all_concepts if (not args.concepts or c in args.concepts)]
     if args.max_concepts is not None:
-        chosen_concepts = chosen_concepts[: args.max_concepts]
+        chosen_concepts = ["Large Language Models"]
     if not chosen_concepts:
         print("[ERROR] No concepts to evaluate. Check --concepts or the JSON content.")
         return

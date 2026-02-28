@@ -6,6 +6,7 @@
 # Core API and Data Processing
 # ============================================================================
 openai==1.90.0              # LLM API calls (GPT, Claude, Gemini)
+boto3>=1.28.0               # AWS SDK for Bedrock API access
 requests==2.32.4            # HTTP requests for asset downloads
 numpy==2.2.6                # Numerical operations and statistics
 scipy==1.15.3               # Statistical tests (scipy.stats)

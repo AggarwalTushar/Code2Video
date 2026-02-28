@@ -197,7 +197,6 @@ def eva_video_list(knowledge_points, base_dir):
     video_list = []
     for idx, kp in enumerate(knowledge_points):
         folder, safe_name = get_output_dir(idx, kp, base_dir, get_safe_name=True)
-
         # mp4 filename must be safe, the same
         mp4_name = f"{safe_name}.mp4"
         mp4_path = folder / mp4_name
