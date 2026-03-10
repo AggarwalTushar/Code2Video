@@ -1,18 +1,12 @@
 base_class = """
 class TeachingScene(Scene):
-    def setup_layout(self, title_text, lecture_lines):
+    def setup_layout(self, title_text):
         # BASE
         self.camera.background_color = "#000000"
         self.title = Text(title_text, font_size=28, color=WHITE).to_edge(UP)
         self.add(self.title)
 
-        # Left-side lecture content (bullets with "-")
-        lecture_texts = [Text(line, font_size=22, color=WHITE) for line in lecture_lines]
-        self.lecture = VGroup(*lecture_texts).arrange(DOWN, aligned_edge=LEFT).scale(0.8)
-        self.lecture.to_edge(LEFT, buff=0.2)
-        self.add(self.lecture)
-
-        # Define fine-grained animation grid (4x4 grid on right side)
+        # Define fine-grained animation grid (6x6 grid on right side)
         self.grid = {}
         rows = ["A", "B", "C", "D", "E", "F"]  # Top to bottom
         cols = ["1", "2", "3", "4", "5", "6"]  # Left to right

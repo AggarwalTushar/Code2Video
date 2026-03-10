@@ -17,22 +17,16 @@ from gpt_request import *
 from prompts import *
 from utils import *
 from scope_refine import *
-from external_assets import process_storyboard_with_assets
 
 
 @dataclass
 class Section:
     id: str
     title: str
-    lecture_lines: List[str]
-    animations: List[str]
-
-
-@dataclass
-class TeachingOutline:
-    topic: str
-    target_audience: str
-    sections: List[Dict[str, Any]]
+    setup: dict
+    action: dict
+    insight: dict
+    example: str = ""
 
 
 @dataclass
@@ -51,11 +45,13 @@ class RunConfig:
     api: Callable = None
     feedback_rounds: int = 2
     iconfinder_api_key: str = ""
-    max_code_token_length: int = 10000
+    max_code_token_length: int = 16384
     max_fix_bug_tries: int = 10
     max_regenerate_tries: int = 10
     max_feedback_gen_code_tries: int = 3
     max_mllm_fix_bugs_tries: int = 3
+    feedback_flag: str = "standard"
+    reference_video_path: Optional[str] = None
 
 
 class BedrockAPIWrapper:
@@ -63,9 +59,9 @@ class BedrockAPIWrapper:
     def __init__(self, model_id):
         self.model_id = model_id
     
-    def __call__(self, prompt, max_tokens=10000):
+    def __call__(self, prompt, max_tokens=10000, img_path=None):
         from gpt_request import request_bedrock_token
-        return request_bedrock_token(prompt, model_id=self.model_id, max_tokens=max_tokens)
+        return request_bedrock_token(prompt, model_id=self.model_id, max_tokens=max_tokens, img_path=img_path)
 
 
 class TeachingVideoAgent:
@@ -91,6 +87,8 @@ class TeachingVideoAgent:
         self.max_regenerate_tries = cfg.max_regenerate_tries
         self.max_feedback_gen_code_tries = cfg.max_feedback_gen_code_tries
         self.max_mllm_fix_bugs_tries = cfg.max_mllm_fix_bugs_tries
+        self.feedback_flag = cfg.feedback_flag
+        self.reference_video_path = cfg.reference_video_path
 
         """2. Path for output"""
         self.folder = folder
@@ -116,8 +114,6 @@ class TeachingVideoAgent:
         self.GRID_IMG_PATH = self.knowledge_ref_img_folder / "GRID.png"
 
         """5. Data structure"""
-        self.outline = None
-        self.enhanced_storyboard = None
         self.sections = []
         self.section_codes = {}
         self.section_videos = {}
@@ -126,9 +122,9 @@ class TeachingVideoAgent:
         """6. For Efficiency"""
         self.token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
-    def _request_api_and_track_tokens(self, prompt, max_tokens=10000):
+    def _request_api_and_track_tokens(self, prompt, max_tokens=10000, img_path=None):
         """packages API requests and automatically accumulates token usage"""
-        response, usage = self.API(prompt, max_tokens=max_tokens)
+        response, usage = self.API(prompt, max_tokens=max_tokens, img_path=img_path)
         if usage:
             self.token_usage["prompt_tokens"] += usage.get("prompt_tokens", 0)
             self.token_usage["completion_tokens"] += usage.get("completion_tokens", 0)
@@ -149,15 +145,15 @@ class TeachingVideoAgent:
         """返回可以序列化保存的Agent状态"""
         return {"idx": self.idx, "knowledge_point": self.learning_topic, "folder": self.folder, "cfg": self.cfg}
 
-    def generate_outline(self) -> TeachingOutline:
+    def generate_outline(self) -> List[Section]:
+        """Step 1: Generate animation plan from topic and parse into Section objects"""
         outline_file = self.output_dir / "outline.json"
 
         if outline_file.exists():
             print("📂 ...")
             with open(outline_file, "r", encoding="utf-8") as f:
-                outline_data = json.load(f)
+                section_data = json.load(f)
         else:
-            """Step 1: Generate teaching outline from topic"""
             refer_img_path = (
                 self.knowledge_ref_img_folder / img_name
                 if (img_name := self.KNOWLEDGE2PATH.get(self.learning_topic)) is not None
@@ -165,11 +161,10 @@ class TeachingVideoAgent:
             )
             prompt1 = get_prompt1_outline(knowledge_point=self.learning_topic, reference_image_path=refer_img_path)
 
-            print(f"📝 Generating Outline...")
+            print(f"📝 Generating plan...")
 
             for attempt in range(1, self.max_regenerate_tries + 1):
-                api_func = self._request_api_and_track_tokens if refer_img_path else self._request_api_and_track_tokens
-                response = api_func(prompt1, max_tokens=self.max_code_token_length)
+                response = self._request_api_and_track_tokens(prompt1, max_tokens=self.max_code_token_length, img_path=str(refer_img_path) if refer_img_path else None)
                 if response is None:
                     print(f"⚠️ Attempt {attempt} failed, retrying...")
                     if attempt == self.max_regenerate_tries:
@@ -184,139 +179,37 @@ class TeachingVideoAgent:
                         content = str(response)
                 content = extract_json_from_markdown(content)
                 try:
-                    outline_data = json.loads(content)
-                    with open(self.output_dir / "outline.json", "w", encoding="utf-8") as f:
-                        json.dump(outline_data, f, ensure_ascii=False, indent=2)
+                    section_data = json.loads(content)
+                    with open(outline_file, "w", encoding="utf-8") as f:
+                        json.dump(section_data, f, ensure_ascii=False, indent=2)
                     break
                 except json.JSONDecodeError:
-                    print(f"⚠️ Outline format invalid on attempt {attempt}, retrying...")
+                    print(f"⚠️ Plan format invalid on attempt {attempt}, retrying...")
                     if attempt == self.max_regenerate_tries:
-                        raise ValueError("Outline format invalid multiple times, check prompt or API response")
+                        raise ValueError("Plan format invalid multiple times, check prompt or API response")
 
-        self.outline = TeachingOutline(
-            topic=outline_data["topic"],
-            target_audience=outline_data["target_audience"],
-            sections=outline_data["sections"],
+        section = Section(
+            id=section_data["id"],
+            title=section_data["title"],
+            setup=section_data["setup"],
+            action=section_data["action"],
+            insight=section_data["insight"],
+            example=section_data.get("example", ""),
         )
-        print(f"== Outline generated: {self.outline.topic}")
-        return self.outline
-
-    def generate_storyboard(self) -> List[Section]:
-        """Step 2: Generate teaching storyboard from outline (optionally with asset enhancement)"""
-        if not self.outline:
-            raise ValueError("Outline not generated, please generate outline first")
-
-        storyboard_file = self.output_dir / "storyboard.json"
-        enhanced_storyboard_file = self.output_dir / "storyboard_with_assets.json"
-
-        if enhanced_storyboard_file.exists():
-            print("📂 Found enhanced storyboard, loading...")
-            with open(enhanced_storyboard_file, "r", encoding="utf-8") as f:
-                self.enhanced_storyboard = json.load(f)
-        elif storyboard_file.exists():
-            print("📂 Found storyboard, loading...")
-            with open(storyboard_file, "r", encoding="utf-8") as f:
-                storyboard_data = json.load(f)
-            if self.use_assets:
-                self.enhanced_storyboard = self._enhance_storyboard_with_assets(storyboard_data)
-            else:
-                self.enhanced_storyboard = storyboard_data
-        else:
-            print("🎬 Generating storyboard...")
-            refer_img_path = (
-                self.knowledge_ref_img_folder / img_name
-                if (img_name := self.KNOWLEDGE2PATH.get(self.learning_topic)) is not None
-                else None
-            )
-
-            prompt2 = get_prompt2_storyboard(
-                outline=json.dumps(self.outline.__dict__, ensure_ascii=False, indent=2),
-                reference_image_path=refer_img_path,
-            )
-
-            for attempt in range(1, self.max_regenerate_tries + 1):
-                api_func = self._request_api_and_track_tokens
-                response = api_func(prompt2, max_tokens=self.max_code_token_length)
-                if response is None:
-                    print(f"⚠️ Outline format invalid on attempt {attempt}, retrying...")
-                    if attempt == self.max_regenerate_tries:
-                        raise ValueError("API requests failed multiple times")
-                    continue
-
-                try:
-                    content = response.candidates[0].content.parts[0].text
-                except Exception:
-                    try:
-                        content = response.choices[0].message.content
-                    except Exception:
-                        content = str(response)
-
-                try:
-                    json_str = extract_json_from_markdown(content)
-                    storyboard_data = json.loads(json_str)
-
-                    # Save original storyboard
-                    with open(storyboard_file, "w", encoding="utf-8") as f:
-                        json.dump(storyboard_data, f, ensure_ascii=False, indent=2)
-
-                    # Enhance storyboard (add assets)
-                    if self.use_assets:
-                        self.enhanced_storyboard = self._enhance_storyboard_with_assets(storyboard_data)
-                    else:
-                        self.enhanced_storyboard = storyboard_data
-                    break
-
-                except json.JSONDecodeError:
-                    print(f"⚠️ Storyboard format invalid on attempt {attempt}, retrying...")
-                    if attempt == self.max_regenerate_tries:
-                        raise ValueError("Storyboard format invalid multiple times, check prompt or API response")
-
-        # Parse into Section objects (using enhanced storyboard)
-        self.sections = []
-        for section_data in self.enhanced_storyboard["sections"]:
-            section = Section(
-                id=section_data["id"],
-                title=section_data["title"],
-                lecture_lines=section_data.get("lecture_lines", []),
-                animations=section_data["animations"],
-            )
-            self.sections.append(section)
-
-        print(f"== Storyboard processed, {len(self.sections)} sections generated")
+        self.sections = [section]
+        print(f"== Plan generated: {section.title}")
         return self.sections
-
-    def _enhance_storyboard_with_assets(self, storyboard_data: dict) -> dict:
-        """Enhance storyboard: smart analysis and download assets"""
-        print("🤖 Enhancing storyboard: smart analysis and download assets...")
-
-        try:
-            enhanced_storyboard = process_storyboard_with_assets(
-                storyboard=storyboard_data,
-                api_function=self.API,
-                assets_dir=str(self.assets_dir),
-                iconfinder_api_key=self.iconfinder_api_key,
-            )
-            enhanced_storyboard_file = self.output_dir / "storyboard_with_assets.json"
-            with open(enhanced_storyboard_file, "w", encoding="utf-8") as f:
-                json.dump(enhanced_storyboard, f, ensure_ascii=False, indent=2)
-            print("✅ Storyboard enhanced with assets")
-            return enhanced_storyboard
-
-        except Exception as e:
-            print(f"⚠️ Asset download failed, using original storyboard: {e}")
-            return storyboard_data
 
     def generate_section_code(self, section: Section, attempt: int = 1, feedback_improvements=None) -> str:
         """Generate Manim code for a single section"""
         code_file = self.output_dir / f"{section.id}.py"
-
         if attempt == 1 and code_file.exists() and not feedback_improvements:
             print(f"📂 Found existing code for {section.id}, reading...")
             with open(code_file, "r", encoding="utf-8") as f:
                 code = f.read()
                 self.section_codes[section.id] = code
                 return code
-        # print(f"💻 Generating Manim code for {section.id} (attempt {attempt}/{self.max_regenerate_tries})...")
+        print(f"💻 Generating Manim code for {section.id} (attempt {attempt})...")
         regenerate_note = ""
         if attempt > 1:
             regenerate_note = get_regenerate_note(attempt, MAX_REGENERATE_TRIES=self.max_regenerate_tries)
@@ -340,7 +233,6 @@ class TeachingVideoAgent:
 
         else:
             code_gen_prompt = get_prompt3_code(regenerate_note=regenerate_note, section=section, base_class=base_class)
-
         response = self._request_api_and_track_tokens(code_gen_prompt, max_tokens=self.max_code_token_length)
         if response is None:
             print(f"❌ Failed to generate code for {section.id} via API call.")
@@ -419,7 +311,9 @@ class TeachingVideoAgent:
         current_code = self.section_codes[section.id]
         positions = self.extractor.extract_grid_positions(current_code)
         position_table = self.extractor.generate_position_table(positions)
-        analysis_prompt = get_prompt4_layout_feedback(section=section, position_table=position_table)
+        analysis_prompt = get_prompt4_layout_feedback(
+            section=section, position_table=position_table, flag=self.feedback_flag
+        )
 
         def _parse_layout(feedback_content):
             has_layout_issues, suggested_improvements = False, []
@@ -449,7 +343,12 @@ class TeachingVideoAgent:
             return has_layout_issues, suggested_improvements
 
         try:
-            response = request_gemini_video_img(prompt=analysis_prompt, video_path=video_path, image_path=self.GRID_IMG_PATH)
+            response = request_gemini_video_img(
+                prompt=analysis_prompt,
+                video_path=video_path,
+                image_path=self.GRID_IMG_PATH,
+                reference_video_path=self.reference_video_path if self.feedback_flag == "comparison" else None,
+            )
             feedback_content = extract_answer_from_response(response)
             has_layout_issues, suggested_improvements = _parse_layout(feedback_content)
             feedback = VideoFeedback(
@@ -529,7 +428,7 @@ class TeachingVideoAgent:
             except Exception as e:
                 return section.id, e
 
-        with ThreadPoolExecutor(max_workers=6) as executor:
+        with ThreadPoolExecutor(max_workers=1) as executor:
             futures = {executor.submit(task, section): section for section in self.sections}
             for future in as_completed(futures):
                 section_id, err = future.result()
@@ -544,7 +443,7 @@ class TeachingVideoAgent:
         try:
             success = False
             for regenerate_attempt in range(self.max_regenerate_tries):
-                # print(f"🎯 Processing {section_id} (regenerate attempt {regenerate_attempt + 1}/{self.max_regenerate_tries})")
+                print(f"🎯 Processing {section_id} (regenerate attempt {regenerate_attempt + 1}/{self.max_regenerate_tries})")
                 try:
                     if regenerate_attempt > 0:
                         self.generate_section_code(section, attempt=regenerate_attempt + 1)
@@ -586,6 +485,23 @@ class TeachingVideoAgent:
 
                 except Exception as e:
                     print(f"⚠️ {self.learning_topic} {section_id} MLLM feedback processing exception: {str(e)}")
+
+                # Dump all feedback rounds for this section into a single JSON file
+                section_feedbacks = {
+                    key: {
+                        "section_id": fb.section_id,
+                        "video_path": fb.video_path,
+                        "has_issues": fb.has_issues,
+                        "suggested_improvements": fb.suggested_improvements,
+                        "raw_response": fb.raw_response,
+                    }
+                    for key, fb in self.video_feedbacks.items()
+                    if key.startswith(f"{section_id}_round")
+                }
+                feedback_file = self.output_dir / f"{section_id}_feedback.json"
+                with open(feedback_file, "w", encoding="utf-8") as f:
+                    json.dump(section_feedbacks, f, indent=2, ensure_ascii=False)
+                print(f"📝 {self.learning_topic} {section_id} feedback saved to {feedback_file}")
 
             return success
 
@@ -718,7 +634,6 @@ class TeachingVideoAgent:
         """Generate complete video with MLLM feedback optimization"""
         try:
             self.generate_outline()
-            self.generate_storyboard()
             self.generate_codes()
             self.render_all_sections()
             final_video = self.merge_videos()
@@ -871,6 +786,19 @@ def build_and_parse_args():
     parser.add_argument("--max_feedback_gen_code_tries", type=int, help="max # tries for Critic", default=3)
     parser.add_argument("--max_mllm_fix_bugs_tries", type=int, help="max # tries for Critic to fix bug", default=3)
     parser.add_argument("--feedback_rounds", type=int, default=2)
+    parser.add_argument(
+        "--feedback_flag",
+        type=str,
+        choices=["standard", "comparison"],
+        default="standard",
+        help="Feedback prompt mode: 'standard' for self-analysis, 'comparison' for reference video comparison",
+    )
+    parser.add_argument(
+        "--reference_video_path",
+        type=str,
+        default=None,
+        help="Path to a reference video clip used as visual quality benchmark (required when --feedback_flag comparison)",
+    )
 
     parser.add_argument("--parallel", action="store_true", default=False)
     parser.add_argument("--no_parallel", action="store_false", dest="parallel")
@@ -925,6 +853,9 @@ if __name__ == "__main__":
     else:
         raise ValueError("Must provide --knowledge_point | --knowledge_file")
 
+    if args.feedback_flag == "comparison" and not args.reference_video_path:
+        raise ValueError("--reference_video_path must be provided when using --feedback_flag comparison")
+
     cfg = RunConfig(
         api=api,
         iconfinder_api_key=args.iconfinder_api_key,
@@ -936,6 +867,8 @@ if __name__ == "__main__":
         max_feedback_gen_code_tries=args.max_feedback_gen_code_tries,
         max_mllm_fix_bugs_tries=args.max_mllm_fix_bugs_tries,
         feedback_rounds=args.feedback_rounds,
+        feedback_flag=args.feedback_flag,
+        reference_video_path=args.reference_video_path,
     )
 
     run_Code2Video(

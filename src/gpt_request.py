@@ -11,6 +11,9 @@ import boto3
 import google.auth
 import google.auth.transport.requests
 from google.auth.transport.requests import Request
+from botocore.config import Config
+
+config = Config(read_timeout=1000)
 
 
 # Read and cache once
@@ -194,7 +197,6 @@ def request_gemini_with_video(prompt: str, video_path: str, log_id=None, max_tok
     video_base64 = base64.b64encode(video_bytes).decode("utf-8")
     video_mime = _get_mime_type(video_path)
     video_data_url = f"data:{video_mime};base64,{video_base64}"
-
     retry_count = 0
     while retry_count < max_retries:
         try:
@@ -225,7 +227,8 @@ def request_gemini_with_video(prompt: str, video_path: str, log_id=None, max_tok
 
 
 def request_gemini_video_img(
-    prompt: str, video_path: str, image_path: str, log_id=None, max_tokens: int = 10000, max_retries: int = 3
+    prompt: str, video_path: str, image_path: str, log_id=None, max_tokens: int = 10000, max_retries: int = 3,
+    reference_video_path: str = None,
 ):
     """
     Makes a multimodal request to the Gemini model using video & ref img + text via Vertex AI.
@@ -237,6 +240,8 @@ def request_gemini_video_img(
         log_id (str, optional): Tracking ID
         max_tokens (int): Max response token length
         max_retries (int): Max retry attempts
+        reference_video_path (str, optional): Local path to a reference video clip used as a visual quality benchmark.
+            When provided, it is sent before the generated video in the request (matching the comparison prompt order).
 
     Returns:
         dict: The Gemini model response
@@ -246,7 +251,7 @@ def request_gemini_video_img(
     if log_id is None:
         log_id = generate_log_id()
 
-    # Load video file
+    # Load generated video file
     if not os.path.exists(video_path):
         raise FileNotFoundError(f"Video not found: {video_path}")
     with open(video_path, "rb") as f:
@@ -266,25 +271,29 @@ def request_gemini_video_img(
     video_data_url = f"data:{video_mime};base64,{video_base64}"
     image_data_url = f"data:{image_mime};base64,{image_base64}"
 
+    # Build content list: reference video (if any) comes first, then generated video, then grid image
+    content = [{"type": "text", "text": prompt}]
+    if reference_video_path:
+        if not os.path.exists(reference_video_path):
+            raise FileNotFoundError(f"Reference video not found: {reference_video_path}")
+        with open(reference_video_path, "rb") as f:
+            ref_video_bytes = f.read()
+        ref_video_mime = _get_mime_type(reference_video_path)
+        ref_video_data_url = f"data:{ref_video_mime};base64,{base64.b64encode(ref_video_bytes).decode('utf-8')}"
+        content.append({"type": "image_url", "image_url": {"url": ref_video_data_url}})
+    content.append({"type": "image_url", "image_url": {"url": video_data_url}})
+    content.append({"type": "image_url", "image_url": {"url": image_data_url}})
+
     retry_count = 0
     while retry_count < max_retries:
         try:
             client = _get_gemini_client()
             response = client.chat.completions.create(
                 model=model_name,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": video_data_url}},
-                            {"type": "image_url", "image_url": {"url": image_data_url}}
-                        ],
-                    }
-                ],
+                messages=[{"role": "user", "content": content}],
                 max_tokens=max_tokens,
             )
-            
+
             return response
 
         except Exception as e:
@@ -1062,7 +1071,7 @@ def request_gpt41_img(prompt, image_path=None, log_id=None, max_tokens=1000, max
             time.sleep(delay)
 
 
-def request_bedrock_token(prompt, model_id=None, region="us-east-1", max_tokens=1000, max_retries=3):
+def request_bedrock_token(prompt, model_id=None, region="us-east-1", max_tokens=1000, max_retries=3, img_path=None):
     """
     Makes a request to an Amazon Bedrock model with retry functionality.
 
@@ -1096,7 +1105,7 @@ def request_bedrock_token(prompt, model_id=None, region="us-east-1", max_tokens=
         )
     else:
         # Use default AWS credentials (env vars, IAM role, etc.)
-        client = boto3.client("bedrock-runtime", region_name=region)
+        client = boto3.client("bedrock-runtime", region_name=region, config=config)
 
     usage_info = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
@@ -1109,14 +1118,21 @@ def request_bedrock_token(prompt, model_id=None, region="us-east-1", max_tokens=
     while retry_count < max_retries:
         try:
             if provider == "anthropic":
+                # Build content blocks, prepending image if provided
+                content_blocks = []
+                if img_path is not None:
+                    ext = os.path.splitext(img_path)[1].lower()
+                    media_type = {"jpg": "image/jpeg", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}.get(ext, "image/png")
+                    with open(img_path, "rb") as img_file:
+                        img_data = base64.b64encode(img_file.read()).decode("utf-8")
+                    content_blocks.append({
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": media_type, "data": img_data}
+                    })
+                content_blocks.append({"type": "text", "text": prompt})
                 # Claude models
                 body = json.dumps({
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": [{"type": "text", "text": prompt}]
-                        }
-                    ],
+                    "messages": [{"role": "user", "content": content_blocks}],
                     "max_tokens": max_tokens,
                     "temperature": 0.7,
                     "anthropic_version": "bedrock-2023-05-31"

@@ -153,7 +153,7 @@ def main():
         )
     )
     parser.add_argument(
-        "video_path",
+        "--video_path",
         help="Path to the video file to analyze (MP4 recommended).",
     )
     parser.add_argument(

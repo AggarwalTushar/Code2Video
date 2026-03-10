@@ -355,7 +355,7 @@ class ScopeRefineFixer:
             scene_name = f"{section_id.title().replace('_', '')}Scene"
             cmd = ["python", "-c", f"from test_{section_id} import {scene_name}; scene = {scene_name}(); print('Syntax OK')"]
 
-            result = subprocess.run(cmd, capture_output=True, text=True, cwd=output_dir, timeout=10)
+            result = subprocess.run(cmd, capture_output=True, text=True, cwd=output_dir, timeout=30)
 
             test_file.unlink()  # Clean up test file
 

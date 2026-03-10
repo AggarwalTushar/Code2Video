@@ -1,4 +1,4 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 set -eu
 
 PY=python3
@@ -12,7 +12,7 @@ API="bedrock"
 FOLDER_PREFIX="TEST-single"
 
 # Hyperparameters
-MAX_CODE_TOKEN_LENGTH=10000
+MAX_CODE_TOKEN_LENGTH=16384
 MAX_FIX_BUG_TRIES=10
 MAX_REGENERATE_TRIES=10
 MAX_FEEDBACK_GEN_CODE_TRIES=3
@@ -22,10 +22,10 @@ FEEDBACK_ROUNDS=2
 # 2) KNOWLEDGE_POINT
 # -------------------------------------------------------------
 
-DEFAULT_KNOWLEDGE_POINT="Linear transformations and matrices"
-KNOWLEDGE_POINT_ARGS=""
+DEFAULT_KNOWLEDGE_POINT="Multi_head_attention"
+KNOWLEDGE_POINT_ARGS=()
 if ! echo "$@" | grep -q -- "--knowledge_point"; then
-  KNOWLEDGE_POINT_ARGS="--knowledge_point \"$DEFAULT_KNOWLEDGE_POINT\""
+  KNOWLEDGE_POINT_ARGS=(--knowledge_point "$DEFAULT_KNOWLEDGE_POINT")
   echo "INFO: Using default knowledge point: $DEFAULT_KNOWLEDGE_POINT"
 fi
 
@@ -45,7 +45,7 @@ exec "$PY" "src/$ENTRY" \
   --max_mllm_fix_bugs_tries "$MAX_MLLM_FIX_BUGS_TRIES" \
   --feedback_rounds "$FEEDBACK_ROUNDS" \
   --parallel \
-  $KNOWLEDGE_POINT_ARGS \
+  "${KNOWLEDGE_POINT_ARGS[@]}" \
   "$@"
 
   # --bedrock_model_id "anthropic.claude-opus-4-1-20250805-v1:0" \

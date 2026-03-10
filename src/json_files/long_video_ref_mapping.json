@@ -115,5 +115,8 @@
   "Derivative_formulas_and_geometric_intuition": null,
   "Eulers_number_e_and_exponential_functions_in_calculus": null,
   "Cramers_rule_explained_geometrically": null,
-  "Integration_the_Fundamental_Theorem_of_Calculus_and_the_inverse_relationship_between_integrals_and_derivatives": "Integration_the_Fundamental_Theorem_of_Calculus_and_the_inverse_relationship_between_integrals_and_derivatives.jpg"
+  "Integration_the_Fundamental_Theorem_of_Calculus_and_the_inverse_relationship_between_integrals_and_derivatives": "Integration_the_Fundamental_Theorem_of_Calculus_and_the_inverse_relationship_between_integrals_and_derivatives.jpg",
+  "Q-Learning_with_epsilon-greedy_strategy": "qlearning.png",
+  "Self_Attention": "self_attention.png",
+  "Multi_head_attention": "multihead.png"
 }
